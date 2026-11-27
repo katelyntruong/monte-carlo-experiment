@@ -1,0 +1,16 @@
+Package: mcAccuracy
+Title: Monte Carlo Integration Accuracy and Convergence Experiments
+Version: 0.1.0
+Authors@R: c(person("Katelyn", "Truong", role = c("aut", "cre"), email = "ltruong18@student.gsu.edu"),
+    person("Zhe", "Zhong", role = "aut"))
+Description: Implements uniform-sampling Monte Carlo integration, repeated
+    simulation studies, convergence diagnostics, and antithetic variates
+    to investigate the effect of the number of random draws on accuracy
+    and computational cost.
+License: MIT + file LICENSE
+Encoding: UTF-8
+Roxygen: list(markdown = TRUE)
+RoxygenNote: 7.3.2
+Suggests: testthat (>= 3.0.0), knitr, rmarkdown
+VignetteBuilder: knitr
+Config/testthat/edition: 3

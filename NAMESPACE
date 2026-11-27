@@ -1,0 +1,6 @@
+export(mc_integrate)
+export(mc_convergence)
+export(mc_accuracy)
+export(plot_mc)
+S3method(print,mc_integral)
+S3method(print,mc_convergence)
