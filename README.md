@@ -82,5 +82,4 @@ tests and the vignette.
 
 Katelyn Truong and Zhe Zhong. MIT License.
 The package implements the standard uniform Monte Carlo estimator and
-antithetic pairing; no external code was copied.
-Please verify the author email in DESCRIPTION before publishing.
+antithetic pairing

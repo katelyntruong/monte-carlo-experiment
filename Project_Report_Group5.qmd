@@ -1,0 +1,349 @@
+---
+title: "An R Package for Empirical Convergence and Variance-Reduction Experiments in Monte Carlo Integration"
+subtitle: "STAT 8670 | Fall 2026"
+author: "Group 5: Katelyn Truong and Zhe Zhong"
+abstract: |
+  Monte Carlo integration is a foundational tool in computational statistics, yet practitioners frequently rely on asymptotic error rates without systematically verifying finite-sample convergence or checking when variance-reduction techniques help or fail. We present **mcAccuracy**, a lightweight, zero-external-dependency R package designed to evaluate how sample size and paired sampling govern the accuracy and computational cost of one-dimensional Monte Carlo integration. The package provides four exported routines---`mc_integrate()`, `mc_convergence()`, `mc_accuracy()`, and `plot_mc()`---with S3 print methods, strict input validation, and support for both standard uniform sampling and antithetic variates under equal function-evaluation budgets. We evaluate the package across 30 experimental configurations spanning three benchmark integrands ($x^2$, $\exp(-x^2)$, and $\sin(10x)$ on $[0,1]$), five evaluation budgets ($N \in \{100, 500, 1{,}000, 5{,}000, 10{,}000\}$), and 300 independent replications per setting. Empirical log-log root mean squared error (RMSE) slopes for standard Monte Carlo lie between $-0.500$ and $-0.506$, closely matching the theoretical $N^{-1/2}$ rate. At $N = 10{,}000$, antithetic variates reduce RMSE by $62.3\%$ for $x^2$ and $79.6\%$ for $\exp(-x^2)$, but increase RMSE by $35.3\%$ for the oscillatory integrand $\sin(10x)$, illustrating both the power and the monotonicity boundary of antithetic pairing.
+  
+  **GitHub (commit "update report"):** https://github.com/katelyntruong/monte-carlo-experiment
+format:
+  pdf:
+    documentclass: scrartcl
+    fontsize: 11pt
+    geometry: margin=1in
+    colorlinks: true
+    number-sections: true
+    toc: false
+    fig-pos: "H"
+    tbl-cap-location: top
+    include-in-header:
+      text: |
+        \usepackage{booktabs}
+        \usepackage{float}
+  html:
+    number-sections: true
+    toc: false
+    tbl-cap-location: top
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+
+# Introduction
+
+Numerical integration underlies expectation calculations, marginal likelihoods, Bayesian posterior summaries, and risk evaluation. When antiderivatives are unavailable, Monte Carlo integration estimates an integral by averaging the integrand at random draws (Robert and Casella, 2004; Glasserman, 2003). Under finite variance its root mean squared error (RMSE) decreases as $N^{-1/2}$ regardless of dimension, but this rate has diminishing returns: halving the error requires quadrupling $N$.
+
+Variance-reduction methods improve precision without more integrand evaluations. Antithetic variates (Hammersley and Morton, 1956) need no control functions or pilot tuning: each draw $U \sim \mathrm{Uniform}(0,1)$ is paired with $1 - U$. Variance is guaranteed to fall for monotone integrands, but oscillating integrands can induce positive correlation within pairs and make antithetic sampling worse than standard sampling (Owen, 2013).
+
+**Intended Users and Existing Software.** **mcAccuracy** targets students, instructors, and applied researchers who want a transparent, self-contained way to benchmark Monte Carlo estimators, check convergence rates empirically, and diagnose variance reduction. Base R's `stats::integrate()` uses deterministic Gauss--Kronrod quadrature (Piessens et al., 1983) and does not model sampling behavior; **cubature** (Narasimhan et al., 2023) targets deterministic hypercube integration; and **MonteCarlo** (Leschinski, 2019) and **SimDesign** (Chalmers and Adkins, 2020) are general simulation harnesses without built-in integration estimators, analytical standard errors, or antithetic pairing.
+
+**Scope of mcAccuracy.** The package is a reproducible experimental harness for integration on bounded intervals $[a, b]$ that:
+
+1. Implements vectorized standard and antithetic Monte Carlo integration under an identical evaluation budget $N$ (`mc_integrate()`).
+2. Runs repeated-replication experiments over a grid of sample sizes with seed management and per-replicate timing (`mc_convergence()`).
+3. Separates accuracy summaries against a known reference value (`mc_accuracy()`) from convergence plotting (`plot_mc()`).
+
+# Statistical method
+
+## Estimand and Standard Monte Carlo Formulation
+
+Consider the definite integral of a real-valued, measurable function $f : [a, b] \to \mathbb{R}$ over a finite interval $[a, b]$ with $-\infty < a < b < \infty$:
+
+$$
+I = \int_{a}^{b} f(x)\,dx.
+$$ {#eq-estimand}
+
+By applying the linear change of variables $x = a + (b - a)u$ for $u \in [0, 1]$, @eq-estimand can be rewritten as an expectation with respect to a standard uniform random variable $U \sim \mathrm{Uniform}(0, 1)$:
+
+$$
+I = (b - a)\int_{0}^{1} f\bigl(a + (b - a)u\bigr)\,du = (b - a)\,
+\mathbb{E}\bigl[f(X)\bigr], \quad X = a + (b - a)U.
+$$ {#eq-expectation}
+
+Given $N$ independent and identically distributed (i.i.d.) draws $U_1, \dots, U_N \stackrel{\text{i.i.d.}}{\sim} \mathrm{Uniform}(0, 1)$ and transformed points $X_i = a + (b - a)U_i$, the standard Monte Carlo estimator is
+
+$$
+\hat{I}_N^{\text{std}} = \frac{b - a}{N} \sum_{i=1}^{N} f(X_i).
+$$ {#eq-std-est}
+
+Assuming $\sigma^2 = \mathrm{Var}\bigl(f(X)\bigr) < \infty$, $\hat{I}_N^{\text{std}}$ is unbiased ($\mathbb{E}[\hat{I}_N^{\text{std}}] = I$) with exact variance and RMSE given by
+
+$$
+\mathrm{Var}\bigl(\hat{I}_N^{\text{std}}\bigr) = \frac{(b - a)^2 \sigma^2}{N}, \qquad \mathrm{RMSE}\bigl(\hat{I}_N^{\text{std}}\bigr) = \sqrt{\mathbb{E}\Bigl[\bigl(\hat{I}_N^{\text{std}} - I\bigr)^2\Bigr]} = \frac{(b - a)\sigma}{\sqrt{N}}.
+$$ {#eq-std-rmse}
+
+Taking base-10 logarithms yields $\log_{10} \mathrm{RMSE}(\hat{I}_N^{\text{std}}) = \log_{10}\bigl((b - a)\sigma\bigr) - 0.5 \log_{10} N$, predicting a linear log-log decay with theoretical slope $-0.5$. In a single simulation run of size $N$, the Monte Carlo standard error (MC SE) is estimated via the sample standard deviation $s_f$ of $\{f(X_1), \dots, f(X_N)\}$ as $\widehat{\mathrm{SE}}(\hat{I}_N^{\text{std}}) = (b - a)\,s_f / \sqrt{N}$.
+
+## Antithetic Variates Formulation
+
+To compare estimators fairly at an identical computational budget of $N$ integrand evaluations (requiring $N$ to be an even integer), the antithetic variate estimator generates $M = N / 2$ independent uniform draws $U_1, \dots, U_M \stackrel{\text{i.i.d.}}{\sim} \mathrm{Uniform}(0, 1)$ and pairs each draw $U_i$ with $1 - U_i$. Defining $X_i = a + (b - a)U_i$ and $\tilde{X}_i = a + (b - a)(1 - U_i)$, the pair average is
+
+$$
+Y_i = \frac{f(X_i) + f(\tilde{X}_i)}{2}, \qquad i = 1, \dots, M,
+$$
+
+and the antithetic Monte Carlo estimator is
+
+$$
+\hat{I}_N^{\text{anti}} = \frac{b - a}{M} \sum_{i=1}^{M} Y_i = \frac{b - a}{N} \sum_{i=1}^{N/2} \Bigl[f(X_i) + f(\tilde{X}_i)\Bigr].
+$$ {#eq-anti-est}
+
+Because $1 - U_i \sim \mathrm{Uniform}(0, 1)$ marginally, $\mathbb{E}[Y_i] = \mathbb{E}[f(X_i)]$ and $\hat{I}_N^{\text{anti}}$ remains strictly unbiased for $I$. Moreover, since $Y_1, \dots, Y_M$ are mutually independent across pairs, the variance of $\hat{I}_N^{\text{anti}}$ is
+
+$$
+\begin{aligned}
+\mathrm{Var}\bigl(\hat{I}_N^{\text{anti}}\bigr)
+&= \frac{(b - a)^2}{M}\,\mathrm{Var}(Y_1) \\
+&= \frac{(b - a)^2}{N / 2} \cdot \frac{\mathrm{Var}\bigl(f(X_1)\bigr) + \mathrm{Var}\bigl(f(\tilde{X}_1)\bigr) + 2\,\mathrm{Cov}\bigl(f(X_1), f(\tilde{X}_1)\bigr)}{4} \\
+&= \frac{(b - a)^2 \sigma^2}{N} \Bigl[1 + \mathrm{Corr}\bigl(f(X_1), f(\tilde{X}_1)\bigr)\Bigr].
+\end{aligned}
+$$ {#eq-anti-var}
+
+Comparing @eq-std-rmse and @eq-anti-var at equal evaluation budget $N$, the variance ratio is
+
+$$
+\frac{\mathrm{Var}\bigl(\hat{I}_N^{\text{anti}}\bigr)}{\mathrm{Var}\bigl(\hat{I}_N^{\text{std}}\bigr)} = 1 + \rho_{\text{anti}}, \qquad \rho_{\text{anti}} = \mathrm{Corr}\bigl(f(X_1), f(\tilde{X}_1)\bigr).
+$$ {#eq-var-ratio}
+
+@eq-var-ratio formalizes the exact boundary of antithetic sampling:
+
+- If $f$ is monotone on $[a, b]$, Chebyshev's integral inequality guarantees $\rho_{\text{anti}} \le 0$, reducing variance (with $\rho_{\text{anti}} = -1$ and zero variance when $f$ is linear).
+- If $f$ is non-monotone such that $\rho_{\text{anti}} > 0$, antithetic pairing inflates variance relative to standard Monte Carlo at the same evaluation count $N$.
+
+Because $Y_1, \dots, Y_{N/2}$ are i.i.d. across pairs whereas $f(X_i)$ and $f(\tilde{X}_i)$ are correlated within pairs, the valid single-run MC SE must be computed across the $M = N/2$ pair averages rather than across all $N$ individual evaluations:
+
+$$
+\widehat{\mathrm{SE}}\bigl(\hat{I}_N^{\text{anti}}\bigr) = \frac{(b - a)\,s_Y}{\sqrt{N / 2}},
+$$ {#eq-anti-se}
+
+where $s_Y$ is the sample standard deviation of $\{Y_1, \dots, Y_{N/2}\}$.
+
+## Inputs, Outputs, and Constraints
+
+Across the package interface, the user supplies a vectorized integrand `f`, finite interval bounds `lower` ($a$) and `upper` ($b$) satisfying $a < b$, an integer evaluation budget $N \ge 2$ (constrained to even integers when `method = "antithetic"`), and, for convergence studies, a vector of distinct sample sizes `n_values`, a finite scalar reference value `truth` ($I$), and replication count $R \ge 2$ (`reps`). For $R$ independent replicate estimates $\hat{I}^{(1)}, \dots, \hat{I}^{(R)}$, **mcAccuracy** computes five empirical accuracy metrics:
+
+$$
+\begin{aligned}
+\text{Mean estimate} &= \bar{I} = \frac{1}{R}\sum_{r=1}^{R}\hat{I}^{(r)}, &
+\text{Bias} &= \bar{I} - I, \\
+\text{Empirical variance} &= \frac{1}{R-1}\sum_{r=1}^{R}\bigl(\hat{I}^{(r)} - \bar{I}\bigr)^2, &
+\text{RMSE} &= \sqrt{\frac{1}{R}\sum_{r=1}^{R}\bigl(\hat{I}^{(r)} - I\bigr)^2}, \\
+\text{MAE} &= \frac{1}{R}\sum_{r=1}^{R}\bigl|\hat{I}^{(r)} - I\bigr|.
+\end{aligned}
+$$ {#eq-metrics}
+
+# Algorithm and implementation
+
+## Package Architecture and Reused Routines
+
+**mcAccuracy** (version 0.1.0) is written entirely in R and depends only on base and recommended packages (`stats`, `graphics`, `utils`, `stats4`). All estimation, aggregation, and S3 routines were written for this package on top of base primitives: `stats::runif()` (Mersenne-Twister), `stats::sd()` and `stats::var()`, `proc.time()` for timing, and `graphics::plot()`. The code is split into four files under `R/`: `mc_integrate.R` (`mc_integrate()` and `print.mc_integral()`), `mc_accuracy.R` (`mc_accuracy()`), `mc_convergence.R` (`mc_convergence()` and `print.mc_convergence()`), and `plot_mc.R` (`plot_mc()`).
+
+## Core Algorithm
+
+`mc_integrate()` evaluates `f` in one vectorized call (two calls of length $N/2$ for antithetic variates), avoiding interpreter loop overhead and keeping the evaluation budget $N$ identical across methods. The workflow of `mc_convergence()` and `mc_integrate()` is:
+
+1. **Input validation:** Verify that `lower < upper` are finite scalars, every $N_k$ in `n_values` is a distinct integer $\ge 2$ (and even when `method == "antithetic"`), `reps` $\ge 2$ is an integer, and `truth` is a finite scalar.
+2. **Seed initialization:** If `seed` is provided, call `set.seed(seed)` once prior to the outer loop over sample sizes (`seed = 8670` in all examples).
+3. **Replicate estimation (`mc_integrate`):** For each sample size $N_k$ and replication $r = 1, \dots, R$:
+    - Record the start timestamp $t_0$ = `proc.time()[["elapsed"]]` and interval width $w = b - a$.
+    - If `method == "standard"`, draw $u \sim \mathrm{Uniform}(0,1)^N$, evaluate $v = f(a + w u)$, check that $v$ has length $N$ and all finite entries, and compute $\hat{I}^{(r)} = w\,\bar{v}$ and $\widehat{\mathrm{SE}}^{(r)} = w\,s_v / \sqrt{N}$.
+    - If `method == "antithetic"`, draw $u \sim \mathrm{Uniform}(0,1)^{N/2}$, evaluate $v_1 = f(a + w u)$ and $v_2 = f(a + w(1 - u))$, verify finiteness and length $N/2$, form pair means $y = (v_1 + v_2)/2$, and compute $\hat{I}^{(r)} = w\,\bar{y}$ and $\widehat{\mathrm{SE}}^{(r)} = w\,s_y / \sqrt{N/2}$.
+    - Record the elapsed wall-clock time $\Delta t^{(r)}$ = `proc.time()[["elapsed"]]` $- \; t_0$.
+4. **Error aggregation (`mc_accuracy`):** Across the $R$ replicate estimates $\{\hat{I}^{(1)}, \dots, \hat{I}^{(R)}\}$, compute mean estimate, bias, variance, RMSE, and MAE against `truth`, combine with mean MC SE and mean elapsed time, and return an object of class `c("mc_convergence", "data.frame")`.
+
+## Design Choices, Safeguards, and Edge Cases
+
+1. **Within-pair dependence:** Computing the antithetic SE as `sd(c(v1, v2)) / sqrt(n)` treats dependent evaluations as i.i.d. and overestimates the SE when $\rho_{\text{anti}} < 0$. `mc_integrate()` instead uses `sd(pairs) / sqrt(n / 2)` over the independent pair means.
+2. **Seed management:** `mc_convergence()` calls `set.seed(seed)` once per study, not per sample size, so that different $N$ do not reuse identical uniform prefixes and become artificially correlated.
+3. **Validation:** Every exported function checks argument types, finiteness, and domains (e.g., `n` an integer $\ge 2$, even for antithetic sampling; `lower < upper`; `f` returning exactly $N$ or $N/2$ finite values). `mc_convergence()` also rejects duplicate sample sizes and invalid seeds.
+4. **Zero-variance cases:** Constant integrands, and linear integrands under antithetic sampling, return `se = 0` without numerical instability.
+
+# Package workflow and example
+
+## Installation
+
+The package can be installed from its local source directory in R without external CRAN dependencies:
+
+```{r}
+#| eval: false
+#| echo: true
+# Install from local package source directory
+install.packages("mcAccuracy", repos = NULL, type = "source")
+library(mcAccuracy)
+```
+
+## Minimal Reproducible Workflow
+
+Using $I = \int_0^1 x^2\,dx = 1/3$, `mc_integrate()` first produces single-run estimates with $N = 10{,}000$ under both methods:
+
+```{r}
+#| eval: false
+#| echo: true
+library(mcAccuracy)
+
+set.seed(8670)
+est_std <- mc_integrate(function(x) x^2, n = 10000, method = "standard")
+print(est_std)
+#> Monte Carlo integral: 0.33389105 (MC SE 0.00298551)
+#> Method: standard | Evaluations: 10000 | Time: 0.00100s
+
+set.seed(8670)
+est_anti <- mc_integrate(function(x) x^2, n = 10000, method = "antithetic")
+print(est_anti)
+#> Monte Carlo integral: 0.33322341 (MC SE 0.00105392)
+#> Method: antithetic | Evaluations: 10000 | Time: 0.00056s
+```
+
+Both estimates are close to $1/3$, and the antithetic MC SE ($0.00105$) is about one-third of the standard MC SE ($0.00299$) at the same budget. Next, `mc_convergence()` repeats the estimation over five sample sizes with $R = 300$ replications each, and `plot_mc()` plots the result:
+
+```{r}
+#| eval: false
+#| echo: true
+study <- mc_convergence(
+  f = function(x) x^2,
+  n_values = c(100, 500, 1000, 5000, 10000),
+  truth = 1 / 3,
+  reps = 300,
+  method = "standard",
+  seed = 8670
+)
+print(study[, c("n", "mean_estimate", "bias", "rmse", "mean_mc_se")])
+plot_mc(study, metric = "rmse", log_x = TRUE)
+```
+
+In the returned table, `bias` fluctuates around zero and `rmse` tracks `mean_mc_se` at every $N$, so the single-run standard error predicts repeated-sampling dispersion well.
+
+# Experiments and results
+
+## Simulation Design and Evaluation Protocol
+
+The full factorial study (`inst/experiments/run_experiments.R`) uses three integrands on $[0, 1]$ representing distinct regimes:
+
+1. **Polynomial (monotone):** $f_1(x) = x^2$, $I_1 = 1/3$. $\rho_{\text{anti}} = -7/8$, implying a theoretical RMSE reduction of $1 - \sqrt{1/8} \approx 64.6\%$.
+2. **Exponential (monotone, nearly linear):** $f_2(x) = \exp(-x^2)$, $I_2 \approx 0.746824$ (from `stats::integrate()`, error $< 10^{-14}$). $\rho_{\text{anti}} \approx -0.958$.
+3. **Oscillating (non-monotone):** $f_3(x) = \sin(10x)$, $I_3 = (1 - \cos 10)/10 \approx 0.183907$. About $1.59$ periods on $[0,1]$ give $\rho_{\text{anti}} \approx +0.839$.
+
+Each integrand is run with both methods at $N \in \{100, 500, 1{,}000, 5{,}000, 10{,}000\}$ and $R = 300$ replications (30 settings; 9,000 runs), using seeds `8670 + idx` ($\text{idx} = 1, \dots, 6$) per method-integrand pair. The primary metric is empirical RMSE, supplemented by bias, MAE, `mean_mc_se`, and mean time per estimate in milliseconds. All runs used R $\ge 4.5.2$.
+
+## Correctness Checks vs. Performance Comparisons
+
+**Correctness** is checked by unit tests (`tests/testthat/test-mc.R`): constant functions give zero MC SE, linear functions under antithetic sampling are exact to $< 10^{-12}$, fixed seeds give identical outputs, and invalid arguments raise informative errors. In @tbl-full-results, bias stays within $\pm 0.005$ at $N=100$ and below $4 \times 10^{-4}$ at $N=10{,}000$, and `mean_mc_se` closely matches empirical RMSE in every row (e.g., $0.00298$ vs. $0.00302$ for standard polynomial at $N=10{,}000$), validating @eq-anti-se. **Performance** is compared through RMSE, log-log slopes, relative RMSE change, and runtime.
+
+## Accuracy and Convergence Results
+
+@tbl-full-results reports the complete simulation metrics across all 30 configurations, and @tbl-summary-slopes summarizes the empirical log-log convergence rates and antithetic RMSE gains at $N = 10{,}000$.
+
+| Integrand | Method | $N$ | Mean Est. | Bias | RMSE | MAE | MC SE | Time (ms) |
+|:--|:--|--:|--:|--:|--:|--:|--:|--:|
+| Polynomial | Standard | 100 | 0.332117 | $-0.001216$ | 0.031200 | 0.025079 | 0.029722 | 0.213 |
+| ($x^2$, $I = 1/3$) | Standard | 500 | 0.333236 | $-0.000098$ | 0.014267 | 0.011389 | 0.013336 | 0.173 |
+| | Standard | 1,000 | 0.332301 | $-0.001032$ | 0.008368 | 0.006588 | 0.009413 | 0.403 |
+| | Standard | 5,000 | 0.333137 | $-0.000196$ | 0.004351 | 0.003348 | 0.004215 | 0.673 |
+| | Standard | 10,000 | 0.332963 | $-0.000370$ | 0.003023 | 0.002415 | 0.002980 | 1.033 |
+| | Antithetic | 100 | 0.334029 | $+0.000695$ | 0.010248 | 0.008335 | 0.010524 | 0.067 |
+| | Antithetic | 500 | 0.333206 | $-0.000128$ | 0.004650 | 0.003792 | 0.004713 | 0.073 |
+| | Antithetic | 1,000 | 0.333562 | $+0.000229$ | 0.003477 | 0.002813 | 0.003341 | 0.080 |
+| | Antithetic | 5,000 | 0.333447 | $+0.000114$ | 0.001475 | 0.001155 | 0.001491 | 0.273 |
+| | Antithetic | 10,000 | 0.333218 | $-0.000116$ | 0.001140 | 0.000911 | 0.001053 | 0.563 |
+| Exponential | Standard | 100 | 0.747531 | $+0.000707$ | 0.020468 | 0.016274 | 0.020077 | 0.063 |
+| ($e^{-x^2}$, $I \approx 0.746824$) | Standard | 500 | 0.746424 | $-0.000400$ | 0.009228 | 0.007134 | 0.008974 | 0.083 |
+| | Standard | 1,000 | 0.747123 | $+0.000298$ | 0.006364 | 0.005224 | 0.006348 | 0.107 |
+| | Standard | 5,000 | 0.746865 | $+0.000041$ | 0.002893 | 0.002302 | 0.002844 | 0.430 |
+| | Standard | 10,000 | 0.746885 | $+0.000060$ | 0.001986 | 0.001585 | 0.002009 | 0.847 |
+| | Antithetic | 100 | 0.746392 | $-0.000432$ | 0.004036 | 0.003303 | 0.004034 | 0.060 |
+| | Antithetic | 500 | 0.746839 | $+0.000015$ | 0.001825 | 0.001431 | 0.001796 | 0.107 |
+| | Antithetic | 1,000 | 0.746864 | $+0.000040$ | 0.001191 | 0.000936 | 0.001269 | 0.070 |
+| | Antithetic | 5,000 | 0.746825 | $+0.000000$ | 0.000572 | 0.000446 | 0.000568 | 0.290 |
+| | Antithetic | 10,000 | 0.746825 | $+0.000001$ | 0.000405 | 0.000321 | 0.000402 | 0.710 |
+| Oscillating | Standard | 100 | 0.188787 | $+0.004880$ | 0.070683 | 0.056179 | 0.066341 | 0.057 |
+| ($\sin(10x)$, $I \approx 0.183907$) | Standard | 500 | 0.184977 | $+0.001070$ | 0.028204 | 0.022299 | 0.029696 | 0.070 |
+| | Standard | 1,000 | 0.184144 | $+0.000237$ | 0.019825 | 0.015837 | 0.021040 | 0.113 |
+| | Standard | 5,000 | 0.184144 | $+0.000236$ | 0.009711 | 0.007706 | 0.009419 | 0.450 |
+| | Standard | 10,000 | 0.183930 | $+0.000023$ | 0.006795 | 0.005293 | 0.006659 | 0.947 |
+| | Antithetic | 100 | 0.185932 | $+0.002025$ | 0.088862 | 0.071509 | 0.089310 | 0.040 |
+| | Antithetic | 500 | 0.182118 | $-0.001789$ | 0.043968 | 0.034923 | 0.039932 | 0.063 |
+| | Antithetic | 1,000 | 0.181590 | $-0.002317$ | 0.026564 | 0.021404 | 0.028335 | 0.090 |
+| | Antithetic | 5,000 | 0.183451 | $-0.000456$ | 0.013480 | 0.010758 | 0.012663 | 0.383 |
+| | Antithetic | 10,000 | 0.183614 | $-0.000293$ | 0.009196 | 0.007358 | 0.008955 | 0.797 |
+
+: Empirical accuracy and timing results across $R = 300$ independent replications for all 30 experimental configurations (3 integrands $\times$ 2 methods $\times$ 5 budgets). {#tbl-full-results tbl-colwidths="[20,11,8,10,11,10,10,10,10]"}
+
+| Integrand | Slope (Std.) | Slope (Anti.) | RMSE Reduction 100→10k (Std.) | RMSE Reduction 100→10k (Anti.) | Anti. vs. Std. RMSE at $N=10{,}000$ |
+|:--|:-:|:-:|:-:|:-:|:-:|
+| Polynomial ($x^2$) | $-0.506$ | $-0.483$ | $-90.3\%$ | $-88.9\%$ | $-62.3\%$ |
+| Exponential ($e^{-x^2}$) | $-0.505$ | $-0.499$ | $-90.3\%$ | $-90.0\%$ | $-79.6\%$ |
+| Oscillating ($\sin(10x)$) | $-0.500$ | $-0.493$ | $-90.4\%$ | $-89.7\%$ | $+35.3\%$ |
+
+: Summary of log-log convergence slopes ($\log_{10}\mathrm{RMSE}$ vs. $\log_{10} N$), total RMSE reduction from $N = 100$ to $N = 10{,}000$, and relative RMSE change of antithetic vs. standard Monte Carlo at $N = 10{,}000$. {#tbl-summary-slopes}
+
+Three main empirical findings emerge from @tbl-full-results, @tbl-summary-slopes, @fig-poly-exp, and @fig-osc:
+
+1. **$N^{-1/2}$ scaling confirmed:** Going from $N = 100$ to $10{,}000$ cuts standard Monte Carlo RMSE by $90.3$--$90.4\%$, matching the theoretical $1 - 100^{-1/2} = 90\%$. Log-log slopes are $-0.506$, $-0.505$, and $-0.500$. Antithetic slopes ($-0.483$ to $-0.499$) show the same rate: pairing improves the variance constant, not the power law.
+2. **Large gains on monotone integrands:** In @fig-poly-exp the antithetic curve runs parallel to and below the standard curve. For $x^2$, RMSE at $N = 10{,}000$ falls from $0.003023$ to $0.001140$ ($-62.3\%$, vs. $-64.6\%$ in theory), and antithetic sampling at $N = 1{,}000$ nearly matches standard sampling at $N = 10{,}000$. For $\exp(-x^2)$, RMSE falls from $0.001986$ to $0.000405$ ($-79.6\%$, vs. $-79.5\%$ in theory), and antithetic sampling at $N = 100$ beats standard sampling at $N = 1{,}000$.
+3. **Variance inflation on the oscillatory integrand:** For $\sin(10x)$ (@fig-osc), the antithetic curve lies above the standard one, raising RMSE at $N = 10{,}000$ from $0.006795$ to $0.009196$ ($+35.3\%$). With $\rho_{\text{anti}} \approx +0.839$, theory predicts $\sqrt{1.839} - 1 = +35.6\%$.
+
+::: {#fig-poly-exp layout-ncol=2}
+
+![](results/polynomial_rmse.png)
+
+![](results/exponential_rmse.png)
+
+Log-log convergence of empirical RMSE across $N \in \{100, 500, 1{,}000, 5{,}000, 10{,}000\}$ ($R = 300$ replications) for monotone integrands: $f_1(x) = x^2$ (left) and $f_2(x) = \exp(-x^2)$ (right). Antithetic pairing shifts the error curve downward while preserving the $-0.5$ log-log slope.
+:::
+
+![Log-log convergence of empirical RMSE for the non-monotone oscillatory integrand $f_3(x) = \sin(10x)$ ($R = 300$ replications). Positive correlation between $\sin(10U)$ and $\sin(10(1-U))$ causes antithetic sampling to inflate RMSE by $35.3\%$ at $N = 10{,}000$.](results/oscillating_rmse.png){#fig-osc width="62%" fig-align="center"}
+
+## Computational Cost and Timing Behavior
+
+Mean time per estimate grows from about $0.06$--$0.21$ ms at $N = 100$ to $0.56$--$1.03$ ms at $N = 10{,}000$ (@tbl-full-results). Antithetic sampling is slightly faster at $N = 10{,}000$ (e.g., $0.563$ vs. $1.033$ ms for the polynomial) because it draws only $N/2$ uniforms. At these sub-millisecond scales, `proc.time()` is dominated by scheduling jitter and interpreter overhead (e.g., $0.213$ ms at $N=100$ vs. $0.173$ ms at $N=500$), so small-$N$ timings indicate scaling only, not precise benchmarks.
+
+# Discussion and conclusion
+
+**What Worked.** The modular design cleanly separates estimation, error aggregation, convergence orchestration, and plotting, and vectorization keeps each replicate under $1.1$ ms at $N = 10{,}000$ with equal budgets across estimators. The study confirms the $N^{-1/2}$ rate and shows large RMSE reductions ($62.3\%$ and $79.6\%$) from antithetic variates on smooth monotone functions.
+
+**Limitations.** (1) Antithetic sampling is not universally beneficial: it worsened RMSE by $35.3\%$ for $\sin(10x)$. (2) The package covers only bounded one-dimensional intervals, and $R = 300$ leaves some sampling noise in the RMSE curves and slopes. (3) `proc.time()` is too coarse for precise timing at small $N$; repeated inner-loop timing or a profiler would be needed.
+
+**Future Extensions.** An adaptive routine (`mc_integrate_adaptive()`) could add draws in batches until the MC SE falls below a tolerance $\varepsilon$. Supporting non-uniform targets (via inverse-transform or importance sampling) and stratified or control-variate estimators would let users compare alternatives where antithetic pairing fails.
+
+{{< pagebreak >}}
+
+# References {.unnumbered}
+
+- Chalmers, R. P. and Adkins, M. C. (2020). Writing effective and reliable Monte Carlo simulations with the SimDesign package. *The Quantitative Methods for Psychology*, 16(4), 248--280.
+- Glasserman, P. (2003). *Monte Carlo Methods in Financial Engineering*. Springer, New York.
+- Hammersley, J. M. and Morton, K. W. (1956). A new Monte Carlo technique: antithetic variates. *Mathematical Proceedings of the Cambridge Philosophical Society*, 52(3), 449--475.
+- Leschinski, C. H. (2019). MonteCarlo: Automatic Parallelized Monte Carlo Simulation Studies. R package version 1.0.6.
+- Narasimhan, B., Johnson, S. G., Hahn, T., Bouvier, A., and Kiêu, K. (2023). cubature: Adaptive Multivariate Integration over Hypercubes. R package version 2.1.0.
+- Owen, A. B. (2013). *Monte Carlo Theory, Methods and Examples*. Available at https://artowen.su.domains/mc/.
+- Piessens, R., de Doncker-Kapenga, E., Überhuber, C. W., and Kahaner, D. K. (1983). *QUADPACK: A Subroutine Package for Automatic Integration*. Springer-Verlag, Berlin.
+- Robert, C. P. and Casella, G. (2004). *Monte Carlo Statistical Methods* (2nd ed.). Springer, New York.
+
+# Software availability and reproducibility {.unnumbered}
+
+All results use **mcAccuracy** 0.1.0 (`mcAccuracy.zip`) in R $\ge$ 4.5.2; `testthat` ($\ge 3.0.0$), `knitr`, and `rmarkdown` are used only for tests and the vignette. From the package root, the following commands reproduce the tests, @tbl-full-results (`results/monte_carlo_results.csv`), and @fig-poly-exp and @fig-osc (`results/*_rmse.png`):
+
+```{r}
+#| eval: false
+#| echo: true
+# 1. Install the submitted package from local source
+install.packages(".", repos = NULL, type = "source")
+
+# 2. Run the automated unit test suite
+testthat::test_local(".")
+
+# 3. Run all 30 simulation settings and generate CSV tables and PNG figures
+source("inst/experiments/run_experiments.R")
+```
+
+Seeds `8670 + idx` are hard-coded in `inst/experiments/run_experiments.R`, so every entry in @tbl-full-results is exactly reproducible.
+
+# Author contributions {.unnumbered}
+
+| Member | Contribution |
+|:--|:--|
+| Katelyn Truong | Designed and implemented the **mcAccuracy** R package architecture (`mc_integrate()`, `mc_convergence()`, `mc_accuracy()`, `plot_mc()`, S3 print methods, documentation, and vignette), authored the `testthat` unit test suite, and prepared the project presentation slides. |
+| Zhe Zhong | Designed and executed the 30-setting factorial simulation study (`inst/experiments/run_experiments.R`), analyzed empirical convergence rates, variance-reduction trade-offs, and runtime scaling across integrands, and authored the R Journal-style final report. |
+
+: {tbl-colwidths="[20,80]"}

@@ -18,8 +18,12 @@
 #'                       reps = 20, seed = 42)
 #' print(ans)
 #' @export
-mc_convergence <- function(f, n_values, truth, reps = 100,
-                           lower = 0, upper = 1,
+mc_convergence <- function(f, 
+                           n_values, 
+                           truth, 
+                           reps = 100,
+                           lower = 0, 
+                           upper = 1,
                            method = c("standard", "antithetic"),
                            seed = NULL) {
   method <- match.arg(method)
